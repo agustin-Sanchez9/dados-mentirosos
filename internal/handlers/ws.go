@@ -1,9 +1,10 @@
 package handlers
 
 import (
-	"dados-mentirosos/internal/game"
-	"fmt"
 	"bytes"
+	"dados-mentirosos/internal/game"
+	"errors"
+	"fmt"
 	"html/template"
 	"net/http"
 	"strconv"
@@ -14,84 +15,161 @@ import (
 	"github.com/olahol/melody"
 )
 
+// Claves guardadas en cada sesion de Melody
+const (
+	keyRoomID     = "roomID"
+	keyPlayerID   = "playerID"
+	keyPlayerName = "playerName"
+	keyRejected   = "rejected" // la sesion fue rechazada al conectar (sala llena, partida empezada...)
+)
+
+// ReconnectGrace es el tiempo que un jugador desconectado conserva su lugar
+// en la sala (y en la partida) antes de ser expulsado.
+var ReconnectGrace = 30 * time.Second
+
 type WSHandler struct {
-	Manager   *game.GameManager
-	Melody    *melody.Melody
-	GameH     *GameHandler
+	Manager *game.GameManager
+	Melody  *melody.Melody
+	GameH   *GameHandler
 }
 
 func NewWSHandler(m *melody.Melody, gm *game.GameManager, gh *GameHandler) *WSHandler {
 	handler := &WSHandler{
-		Manager: gm, 
+		Manager: gm,
 		Melody:  m,
 		GameH:   gh,
 	}
 
-	// Cuando alguien se conecta
-	handler.Melody.HandleConnect(func(s *melody.Session) {
-		roomID := s.MustGet("roomID").(string)
-		playerID := s.MustGet("playerID").(string)
-		playerName := s.MustGet("playerName").(string)
-
-		fmt.Printf("Jugador %s conectado a sala %s\n", playerName, roomID)
-
-		room, err := handler.Manager.GetRoom(roomID)
-		if err == nil {
-			if room.OnUpdate == nil {
-				room.OnUpdate = handler.broadcastGameState
-			}
-			newPlayer := &game.Player{
-				ID:   playerID,
-				Name: playerName,
-			}
-			room.AddPlayer(newPlayer)
-			
-			handler.BroadcastPlayerList(roomID)
-			htmlState := handler.generateLobbyHTML(room, playerID)
-			s.Write([]byte(htmlState))
-		}
-	})
-
-	// Cuando alguien se desconecta
-	handler.Melody.HandleDisconnect(func(s *melody.Session) {
-		roomID := s.MustGet("roomID").(string)
-		playerID := s.MustGet("playerID").(string)
-
-		room, err := handler.Manager.GetRoom(roomID)
-		if err == nil {
-			room.RemovePlayer(playerID)
-			handler.BroadcastPlayerList(roomID)
-		}
-	})
+	handler.Melody.HandleConnect(handler.onConnect)
+	handler.Melody.HandleDisconnect(handler.onDisconnect)
 
 	return handler
+}
+
+// onConnect se ejecuta cuando alguien abre el websocket de una sala
+func (h *WSHandler) onConnect(s *melody.Session) {
+	roomID := s.MustGet(keyRoomID).(string)
+	playerID := s.MustGet(keyPlayerID).(string)
+	playerName := s.MustGet(keyPlayerName).(string)
+
+	room, err := h.Manager.GetRoom(roomID)
+	if err != nil {
+		h.reject(s, "La sala no existe.")
+		return
+	}
+
+	room.SetOnUpdateIfNil(h.broadcastGameState)
+
+	// Si el jugador ya estaba en la sala (recargo la pagina, perdio la
+	// conexion un momento u otra pestaña) recupera su lugar, aunque la
+	// partida ya haya empezado.
+	if room.Reconnect(playerID) {
+		fmt.Printf("Jugador %s reconectado a sala %s\n", playerName, roomID)
+	} else {
+		err = room.AddPlayer(&game.Player{ID: playerID, Name: playerName})
+		if err != nil && !errors.Is(err, game.ErrPlayerExist) {
+			h.reject(s, "No puedes unirte: "+err.Error()+".")
+			return
+		}
+		fmt.Printf("Jugador %s conectado a sala %s\n", playerName, roomID)
+	}
+
+	if room.CurrentStatus() == "WAITING" {
+		h.BroadcastPlayerList(roomID)
+	}
+
+	room.Mutex.RLock()
+	htmlState := h.renderStateFor(room, playerID)
+	room.Mutex.RUnlock()
+	s.Write([]byte(htmlState))
+}
+
+// onDisconnect se ejecuta cuando se cierra el websocket
+func (h *WSHandler) onDisconnect(s *melody.Session) {
+	if rejected, _ := s.Get(keyRejected); rejected == true {
+		return // nunca formo parte de la sala
+	}
+	roomID := s.MustGet(keyRoomID).(string)
+	playerID := s.MustGet(keyPlayerID).(string)
+
+	// Si el jugador sigue conectado desde otra pestaña no se lo saca de la sala
+	for _, other := range h.roomSessions(roomID) {
+		if other != s && !other.IsClosed() && other.MustGet(keyPlayerID).(string) == playerID {
+			return
+		}
+	}
+
+	room, err := h.Manager.GetRoom(roomID)
+	if err != nil {
+		return
+	}
+
+	// No se expulsa de inmediato: recargar la pagina cierra el websocket
+	// y abre otro. Solo se lo saca si no vuelve durante ReconnectGrace.
+	room.MarkDisconnected(playerID, ReconnectGrace, func() {
+		fmt.Printf("Jugador %s expulsado de sala %s por no reconectarse\n", playerID, roomID)
+		h.broadcastGameState(roomID)
+	})
+
+	// En el lobby se muestra al jugador como desconectado. Durante la partida
+	// no se re-renderiza para no borrar la apuesta que alguien esta armando.
+	if room.CurrentStatus() == "WAITING" {
+		h.BroadcastPlayerList(roomID)
+	}
+}
+
+// reject muestra un error al cliente y cierra la sesion sin agregarlo a la sala
+func (h *WSHandler) reject(s *melody.Session, msg string) {
+	s.Set(keyRejected, true)
+	s.Write([]byte(fmt.Sprintf(
+		`<div id="content" hx-swap-oob="innerHTML"><div class="bg-slate-800 p-8 rounded-lg shadow-xl w-96 text-center">
+            <p class="text-red-400 font-bold mb-4">%s</p>
+            <a href="/" class="text-blue-400 underline">Volver al inicio</a>
+        </div></div>`,
+		template.HTMLEscapeString(msg))))
+	s.Close()
+}
+
+// roomSessions devuelve las sesiones activas (no rechazadas) de una sala
+func (h *WSHandler) roomSessions(roomID string) []*melody.Session {
+	all, _ := h.Melody.Sessions()
+	sessions := make([]*melody.Session, 0, len(all))
+	for _, s := range all {
+		if sID, ok := s.Get(keyRoomID); !ok || sID.(string) != roomID {
+			continue
+		}
+		if rejected, _ := s.Get(keyRejected); rejected == true {
+			continue
+		}
+		if _, ok := s.Get(keyPlayerID); !ok {
+			continue
+		}
+		sessions = append(sessions, s)
+	}
+	return sessions
 }
 
 // HandleRequest es el endpoint HTTP que transforma la conexion en WebSocket
 func (h *WSHandler) HandleRequest(w http.ResponseWriter, r *http.Request) {
 	roomID := chi.URLParam(r, "roomID")
-	
-	// Leer la cookie para saber quién es
+
+	// Leer la cookie "ID:Nombre" (guardada en http.go) para saber quien es
 	cookie, err := r.Cookie("player_id")
 	if err != nil {
 		http.Error(w, "No autorizado", http.StatusUnauthorized)
 		return
 	}
-	
-	// Parsear "ID:Nombre" (que se guardo en http.go)
-	parts := strings.Split(cookie.Value, ":")
-	if len(parts) != 2 {
+	playerID, playerName, ok := strings.Cut(cookie.Value, ":")
+	if !ok || playerID == "" {
 		http.Error(w, "Cookie inválida", http.StatusBadRequest)
 		return
 	}
-	playerID := parts[0]
-	playerName := parts[1]
 
-	// Pasamos datos a la sesión de Melody para usarlos en HandleConnect
+	// Pasamos datos a la sesión de Melody para usarlos en onConnect
 	keys := map[string]interface{}{
-		"roomID":     roomID,
-		"playerID":   playerID,
-		"playerName": playerName,
+		keyRoomID:     roomID,
+		keyPlayerID:   playerID,
+		keyPlayerName: playerName,
 	}
 
 	h.Melody.HandleRequestWithKeys(w, r, keys)
@@ -104,118 +182,117 @@ func (h *WSHandler) BroadcastPlayerList(roomID string) {
 		return
 	}
 
-	var listBuilder strings.Builder
-	listBuilder.WriteString(`<ul id="players-list" hx-swap-oob="true" class="space-y-2 min-h-[100px]">`)
-	for _, p := range room.Players {
-		hostBadge := ""
-		if p.IsHost {
-			hostBadge = "👑"
-		}
-		listBuilder.WriteString(fmt.Sprintf(
-			`<li class="bg-slate-700 p-2 rounded flex justify-between items-center animate-fade-in">
-                <span class="font-bold text-slate-200">%s</span>
-                <span>%s</span>
-            </li>`,
-			p.Name, hostBadge))
-	}
-	listBuilder.WriteString("</ul>")
-
-	playersListHTML := listBuilder.String()
-	tmpl, err := template.ParseFiles("ui/html/partials/lobby/controls.html")
+	tmpl, err := template.ParseFiles(
+		"ui/html/partials/lobby/players.html",
+		"ui/html/partials/lobby/controls.html",
+	)
 	if err != nil {
-		fmt.Printf("Error parseando controles: %v\n", err)
+		fmt.Printf("Error parseando lista/controles: %v\n", err)
 		return
 	}
 
-	sessions, _ := h.Melody.Sessions() 
-	for _, s := range sessions {
-		if sID, exists := s.Get("roomID"); !exists || sID.(string) != roomID {
-			continue
-		}
-		pID, exists := s.Get("playerID")
-		if !exists {
-			continue
-		}
-		playerID := pID.(string)
+	sessions := h.roomSessions(roomID)
+	messages := make([][]byte, len(sessions))
+
+	room.Mutex.RLock()
+	var listBuffer bytes.Buffer
+	err = tmpl.ExecuteTemplate(&listBuffer, "lobby_players", map[string]interface{}{
+		"Players": room.Players,
+		"OOB":     true,
+	})
+	if err != nil {
+		room.Mutex.RUnlock()
+		fmt.Printf("Error exec lista de jugadores: %v\n", err)
+		return
+	}
+
+	for i, s := range sessions {
+		playerID := s.MustGet(keyPlayerID).(string)
 		isHost := false
 		if p, ok := room.Players[playerID]; ok {
 			isHost = p.IsHost
 		}
 
 		var controlsBuffer bytes.Buffer
-		data := map[string]interface{}{
+		err := tmpl.ExecuteTemplate(&controlsBuffer, "lobby_controls", map[string]interface{}{
 			"RoomID": roomID,
-			"IsHost": isHost, 
-		}
-		
-		err := tmpl.ExecuteTemplate(&controlsBuffer, "lobby_controls", data)
+			"IsHost": isHost,
+		})
 		if err != nil {
 			fmt.Printf("Error exec template: %v\n", err)
 			continue
 		}
-		fullMessage := playersListHTML + "\n" + controlsBuffer.String()
-		s.Write([]byte(fullMessage))
+		messages[i] = []byte(listBuffer.String() + "\n" + controlsBuffer.String())
 	}
-}
+	room.Mutex.RUnlock()
 
-// StartGameAndBroadcast inicia el juego y notifica a todos con sus tableros únicos
-func (h *WSHandler) StartGameAndBroadcast(roomID string) error {
-	room, err := h.Manager.GetRoom(roomID)
-	if err != nil {
-		return err
-	}
-	// Buscamos el ID del Host para iniciar la partida
-	var hostID string
-	for _, p := range room.Players {
-		if p.IsHost {
-			hostID = p.ID
-			break
+	for i, s := range sessions {
+		if messages[i] != nil {
+			s.Write(messages[i])
 		}
 	}
-	err = room.StartGame(hostID)
-	if err != nil {
-		return err
-	}
-	h.broadcastGameState(roomID)
-	return nil
 }
 
+// broadcastGameState envia a cada jugador la pantalla que le corresponde.
+// Tambien se usa como callback del timer, por eso nunca debe entrar en panic.
 func (h *WSHandler) broadcastGameState(roomID string) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			fmt.Printf("panic en broadcastGameState(%s): %v\n", roomID, rec)
+		}
+	}()
+
 	room, err := h.Manager.GetRoom(roomID)
 	if err != nil {
 		return
 	}
 
-	sessions, _ := h.Melody.Sessions()
-	for _, s := range sessions {
-		sRoomID, exists := s.Get("roomID")
-		if !exists || sRoomID.(string) != roomID {
-			continue
-		}
+	sessions := h.roomSessions(roomID)
+	messages := make([]string, len(sessions))
 
-		playerID, _ := s.Get("playerID")
-		var htmlState string
-		switch room.Status{
-			case "WAITING":
-				htmlState = h.generateLobbyHTML(room, playerID.(string))
-			case "FINISHED":
-				htmlState = h.generateResultsHTML(room, playerID.(string))
-			case "PLAYING":
-				htmlState = h.generateGameScreenHTML(room, playerID.(string))
-		}
-		s.Write([]byte(htmlState))
+	// Se genera todo el HTML con la sala bloqueada para lectura, y se envia despues
+	room.Mutex.RLock()
+	for i, s := range sessions {
+		messages[i] = h.renderStateFor(room, s.MustGet(keyPlayerID).(string))
+	}
+	room.Mutex.RUnlock()
+
+	for i, s := range sessions {
+		s.Write([]byte(messages[i]))
 	}
 }
 
-// Helper para rellenar la plantilla
-func (h *WSHandler) generateGameScreenHTML(room *game.Room, myPlayerID string) string {
-	
-	me := room.Players[myPlayerID]
+// renderStateFor elige la pantalla segun el estado de la sala.
+// El llamador debe tener tomado room.Mutex (al menos RLock).
+func (h *WSHandler) renderStateFor(room *game.Room, playerID string) string {
+	if _, ok := room.Players[playerID]; !ok {
+		return `<div id="content" hx-swap-oob="innerHTML"><div class="bg-slate-800 p-8 rounded-lg text-center">
+            <p class="text-red-400 font-bold mb-4">Ya no formas parte de esta sala.</p>
+            <a href="/" class="text-blue-400 underline">Volver al inicio</a>
+        </div></div>`
+	}
 
+	switch room.Status {
+	case "FINISHED":
+		return h.generateResultsHTML(room, playerID)
+	case "PLAYING":
+		return h.generateGameScreenHTML(room, playerID)
+	default:
+		return h.generateLobbyHTML(room, playerID)
+	}
+}
+
+// generateGameScreenHTML rellena la plantilla del juego.
+// El llamador debe tener tomado room.Mutex (al menos RLock).
+func (h *WSHandler) generateGameScreenHTML(room *game.Room, myPlayerID string) string {
 	if room.Status == "FINISHED" && room.LastResult != nil {
 		return h.generateResultsHTML(room, myPlayerID)
 	}
 
+	me, ok := room.Players[myPlayerID]
+	if !ok {
+		return `<div id="content" hx-swap-oob="innerHTML"><div class="text-red-500">No formas parte de esta partida</div></div>`
+	}
 
 	currentPlayerName := "???"
 	if p, ok := room.Players[room.State.CurrentPlayerID]; ok {
@@ -244,11 +321,11 @@ func (h *WSHandler) generateGameScreenHTML(room *game.Room, myPlayerID string) s
 	}
 
 	secondsLeft := 0
-		if !room.TurnDeadline.IsZero() {
-    	remaining := time.Until(room.TurnDeadline)
-    	if remaining > 0 {
-        	secondsLeft = int(remaining.Seconds())
-    	}
+	if !room.TurnDeadline.IsZero() {
+		remaining := time.Until(room.TurnDeadline)
+		if remaining > 0 {
+			secondsLeft = int(remaining.Seconds())
+		}
 	}
 
 	data := map[string]interface{}{
@@ -263,20 +340,17 @@ func (h *WSHandler) generateGameScreenHTML(room *game.Room, myPlayerID string) s
 		"SecondsLeft":       secondsLeft,
 	}
 
-	// Cargar los templates necesarios aquí mismo
 	files := []string{
 		"ui/html/partials/game/screen.html",   // El tablero
 		"ui/html/partials/game/controls.html", // Los botones
 	}
 
-	// Usamos "html/template"
 	tmpl, err := template.ParseFiles(files...)
 	if err != nil {
 		fmt.Println("Error cargando templates WS:", err)
 		return `<div class="text-red-500">Error interno cargando el juego</div>`
 	}
 
-	// Renderizar a String
 	var out strings.Builder
 	err = tmpl.ExecuteTemplate(&out, "game_screen", data)
 	if err != nil {
@@ -287,66 +361,74 @@ func (h *WSHandler) generateGameScreenHTML(room *game.Room, myPlayerID string) s
 	return fmt.Sprintf(`<div id="content" hx-swap-oob="innerHTML">%s</div>`, out.String())
 }
 
+// generateResultsHTML rellena la plantilla de resultados.
+// El llamador debe tener tomado room.Mutex (al menos RLock).
 func (h *WSHandler) generateResultsHTML(room *game.Room, myPlayerID string) string {
-    // Debug: Avisar que intentamos generar resultados
-    fmt.Printf("Generando pantalla de resultados para %s...\n", myPlayerID)
+	if room.LastResult == nil {
+		return `<div id="content" hx-swap-oob="innerHTML"><div class="text-red-500">No hay resultados para mostrar</div></div>`
+	}
 
-    playersList := make([]*game.Player, 0)
-    for _, p := range room.Players {
-        playersList = append(playersList, p)
-    }
+	playersList := make([]*game.Player, 0, len(room.Players))
+	for _, p := range room.Players {
+		playersList = append(playersList, p)
+	}
 
-    funcMap := template.FuncMap{
-        "toInt": func(i interface{}) int {
-            switch v := i.(type) {
-            case game.Dice:
-                return int(v)
-            case int:
-                return v
-            default:
-                return 0
-            }
-        },
-    }
-    data := map[string]interface{}{
-        "RoomID":  room.ID,
-        "MyID":    myPlayerID,
-        "Result":  room.LastResult,
-        "Players": playersList,
-        "IsHost":  room.Players[myPlayerID].IsHost,
+	isHost := false
+	if p, ok := room.Players[myPlayerID]; ok {
+		isHost = p.IsHost
+	}
+
+	funcMap := template.FuncMap{
+		"toInt": func(i interface{}) int {
+			switch v := i.(type) {
+			case game.Dice:
+				return int(v)
+			case int:
+				return v
+			default:
+				return 0
+			}
+		},
+	}
+	data := map[string]interface{}{
+		"RoomID":  room.ID,
+		"MyID":    myPlayerID,
+		"Result":  room.LastResult,
+		"Players": playersList,
+		"IsHost":  isHost,
 		"Config":  room.Config,
-    }
+	}
 
-    // Asegurarse de que la ruta es correcta
-    files := []string{"ui/html/partials/game/results.html"}
-    
-    // Parsear
-    tmpl, err := template.New("results_screen").Funcs(funcMap).ParseFiles(files...)
-    if err != nil {
-        // ERROR CRÍTICO 1: No se encontró el archivo o falló el parseo
-        fmt.Printf("ERROR ParseFiles Results: %v\n", err)
-        return fmt.Sprintf(`<div id="content" hx-swap-oob="innerHTML" class="bg-red-900 p-4 text-white">ERROR TEMPLATE: %v</div>`, err)
-    }
+	tmpl, err := template.New("results_screen").Funcs(funcMap).ParseFiles("ui/html/partials/game/results.html")
+	if err != nil {
+		fmt.Printf("ERROR ParseFiles Results: %v\n", err)
+		return `<div id="content" hx-swap-oob="innerHTML"><div class="bg-red-900 p-4 text-white">Error interno cargando resultados</div></div>`
+	}
 
-    var out strings.Builder
-    err = tmpl.ExecuteTemplate(&out, "results_screen", data)
-    if err != nil {
-        // ERROR CRÍTICO 2: Falló al ejecutar (variable faltante, función mal llamada)
-        fmt.Printf("ERROR ExecuteTemplate Results: %v\n", err)
-        return fmt.Sprintf(`<div id="content" hx-swap-oob="innerHTML" class="bg-red-900 p-4 text-white">ERROR EXEC: %v</div>`, err)
-    }
+	var out strings.Builder
+	err = tmpl.ExecuteTemplate(&out, "results_screen", data)
+	if err != nil {
+		fmt.Printf("ERROR ExecuteTemplate Results: %v\n", err)
+		return `<div id="content" hx-swap-oob="innerHTML"><div class="bg-red-900 p-4 text-white">Error renderizando resultados</div></div>`
+	}
 
-    fmt.Println("HTML Resultados generado correctamente")
-    return fmt.Sprintf(`<div id="content" hx-swap-oob="innerHTML">%s</div>`, out.String())
+	return fmt.Sprintf(`<div id="content" hx-swap-oob="innerHTML">%s</div>`, out.String())
 }
 
+// generateLobbyHTML rellena la plantilla del lobby.
+// El llamador debe tener tomado room.Mutex (al menos RLock).
 func (h *WSHandler) generateLobbyHTML(room *game.Room, playerID string) string {
-	// Reutilizamos el archivo lobby.html que ya creamos
-	files := []string{"ui/html/pages/lobby.html","ui/html/partials/lobby/settings.html","ui/html/partials/lobby/controls.html"}
-	
+	files := []string{
+		"ui/html/pages/lobby.html",
+		"ui/html/partials/lobby/settings.html",
+		"ui/html/partials/lobby/controls.html",
+		"ui/html/partials/lobby/players.html",
+	}
+
 	tmpl, err := template.ParseFiles(files...)
 	if err != nil {
-		return fmt.Sprintf("Error template lobby: %v", err)
+		fmt.Printf("Error template lobby: %v\n", err)
+		return `<div id="content" hx-swap-oob="innerHTML"><div class="text-red-500">Error interno cargando la sala</div></div>`
 	}
 
 	isHost := false
@@ -355,67 +437,62 @@ func (h *WSHandler) generateLobbyHTML(room *game.Room, playerID string) string {
 	}
 
 	data := map[string]interface{}{
-		"RoomID": room.ID,
-		"Config": room.Config,
-		"IsHost": isHost,
+		"RoomID":  room.ID,
+		"Config":  room.Config,
+		"IsHost":  isHost,
 		"Players": room.Players,
 	}
 
 	var out strings.Builder
 	err = tmpl.ExecuteTemplate(&out, "content", data)
 	if err != nil {
-		return fmt.Sprintf("Error exec lobby: %v", err)
+		fmt.Printf("Error exec lobby: %v\n", err)
+		return `<div id="content" hx-swap-oob="innerHTML"><div class="text-red-500">Error renderizando la sala</div></div>`
 	}
 	return fmt.Sprintf(`<div id="content" hx-swap-oob="innerHTML">%s</div>`, out.String())
 }
 
+// requestContext obtiene el jugador (cookie) y la sala (?roomID=) de una peticion.
+// Si algo falla responde el error HTTP y devuelve ok=false.
+func (h *WSHandler) requestContext(w http.ResponseWriter, r *http.Request) (room *game.Room, playerID string, ok bool) {
+	playerID, ok = playerIDFromRequest(r)
+	if !ok {
+		http.Error(w, "No autorizado", http.StatusUnauthorized)
+		return nil, "", false
+	}
+
+	room, err := h.Manager.GetRoom(r.URL.Query().Get("roomID"))
+	if err != nil {
+		http.Error(w, "Sala no encontrada", http.StatusNotFound)
+		return nil, "", false
+	}
+	return room, playerID, true
+}
+
 func (h *WSHandler) HandleStartGame(w http.ResponseWriter, r *http.Request) {
-    // Obtener datos de cookie
-    cookie, _ := r.Cookie("player_id")
-    parts := strings.Split(cookie.Value, ":")
-    playerID := parts[0]
-    
-    // Obtener RoomID 
-    roomID := r.URL.Query().Get("roomID")
+	room, playerID, ok := h.requestContext(w, r)
+	if !ok {
+		return
+	}
 
-    // Validar host
-    room, err := h.Manager.GetRoom(roomID)
-    if err != nil {
-        http.Error(w, "Sala no encontrada", http.StatusNotFound)
-        return
-    }
-    
-    // Verificacion rapida de host
-    isHost := false
-    for _, p := range room.Players {
-        if p.ID == playerID && p.IsHost { isHost = true; break }
-    }
-    if !isHost {
-        http.Error(w, "Solo el host puede iniciar", http.StatusForbidden)
-        return
-    }
+	if !room.IsHost(playerID) {
+		http.Error(w, "Solo el host puede iniciar", http.StatusForbidden)
+		return
+	}
 
-    // 4. Iniciar y Broadcast
-    err = h.StartGameAndBroadcast(roomID)
-    if err != nil {
-        http.Error(w, err.Error(), http.StatusInternalServerError)
-        return
-    }
+	// StartGame vuelve a validar el host con la sala bloqueada
+	if err := room.StartGame(playerID); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 
-    w.WriteHeader(http.StatusOK)
+	h.broadcastGameState(room.ID)
+	w.WriteHeader(http.StatusOK)
 }
 
 func (h *WSHandler) HandleBet(w http.ResponseWriter, r *http.Request) {
-	// Identificar al jugador
-	cookie, _ := r.Cookie("player_id")
-	parts := strings.Split(cookie.Value, ":")
-	plaryerID := parts[0]
-
-	roomID := r.URL.Query().Get("roomID")
-
-	room, err := h.Manager.GetRoom(roomID)
-	if err != nil {
-		http.Error(w, "sala no encontrada", http.StatusNotFound)
+	room, playerID, ok := h.requestContext(w, r)
+	if !ok {
 		return
 	}
 	if err := r.ParseForm(); err != nil {
@@ -426,40 +503,28 @@ func (h *WSHandler) HandleBet(w http.ResponseWriter, r *http.Request) {
 	quantity := atoi(r.FormValue("quantity"))
 	face := atoi(r.FormValue("face"))
 
-	err = room.PlaceBet(plaryerID, quantity, face)
-	if err != nil {
+	if err := room.PlaceBet(playerID, quantity, face); err != nil {
 		w.Header().Set("HX-Retarget", "#bet-error")
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	h.broadcastGameState(roomID)
+	h.broadcastGameState(room.ID)
 	w.WriteHeader(http.StatusOK)
 }
 
 func (h *WSHandler) HandleRestart(w http.ResponseWriter, r *http.Request) {
-	cookie, _ := r.Cookie("player_id")
-	parts := strings.Split(cookie.Value, ":")
-	playerID := parts[0]
-	roomID := r.URL.Query().Get("roomID")
-
-	room, err := h.Manager.GetRoom(roomID)
-	if err != nil {
-		http.Error(w, "Sala no encontrada", http.StatusNotFound)
+	room, playerID, ok := h.requestContext(w, r)
+	if !ok {
 		return
 	}
 
-	// Validar que sea Host
-	isHost := false
-	if p, ok := room.Players[playerID]; ok && p.IsHost {
-		isHost = true
-	}
-	if !isHost {
+	if !room.IsHost(playerID) {
 		http.Error(w, "Solo el host puede reiniciar", http.StatusForbidden)
 		return
 	}
 	room.Reset()
-	h.broadcastGameState(roomID)
-	h.BroadcastPlayerList(roomID)
+	h.broadcastGameState(room.ID)
+	h.BroadcastPlayerList(room.ID)
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -470,101 +535,70 @@ func atoi(s string) int {
 }
 
 func (h *WSHandler) HandleLiar(w http.ResponseWriter, r *http.Request) {
-	// Identificar jugador y sala
-	cookie, _ := r.Cookie("player_id")
-	parts := strings.Split(cookie.Value, ":")
-	playerID := parts[0]
-	roomID := r.URL.Query().Get("roomID")
-
-	room, err := h.Manager.GetRoom(roomID)
-	if err != nil {
-		http.Error(w, "Sala no encontrada", http.StatusNotFound)
+	room, playerID, ok := h.requestContext(w, r)
+	if !ok {
 		return
 	}
 
-	_, err = room.CallLiar(playerID)
-	if err != nil {
+	if _, err := room.CallLiar(playerID); err != nil {
 		fmt.Printf("Error CallLiar: %v\n", err)
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
-	h.broadcastGameState(roomID)
+	h.broadcastGameState(room.ID)
 	w.WriteHeader(http.StatusOK)
 }
 
 func (h *WSHandler) HandleUpdateConfig(w http.ResponseWriter, r *http.Request) {
-	// Identificar Host y Sala
-	cookie, _ := r.Cookie("player_id")
-	parts := strings.Split(cookie.Value, ":")
-	playerID := parts[0]
-	roomID := r.URL.Query().Get("roomID")
-
-	room, err := h.Manager.GetRoom(roomID)
-	if err != nil {
-		http.Error(w, "Sala no encontrada", http.StatusNotFound)
+	room, playerID, ok := h.requestContext(w, r)
+	if !ok {
 		return
 	}
 
-	// Verificar Permisos
-	isHost := false
-	if p, ok := room.Players[playerID]; ok && p.IsHost {
-		isHost = true
-	}
-	if !isHost {
-		http.Error(w, "Solo el host puede configurar", http.StatusForbidden)
-		return
-	}
-
-	// Procesar Formulario
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, "Datos inválidos", http.StatusBadRequest)
 		return
 	}
 
-	// Actualizar Configuración (Protegido por Mutex)
-	room.Mutex.Lock()
-	room.Config.DicesAmount = atoi(r.FormValue("dices_amount"))
-	room.Config.TurnDuration = atoi(r.FormValue("turn_duration"))
-	room.Config.MaxPlayers = atoi(r.FormValue("max_players"))
-	room.Config.MinBetIncrement = atoi(r.FormValue("min_bet_increment"))
-	room.Config.WildAces = (r.FormValue("wild_aces") == "on")
-	
-	// Validaciones de seguridad
-	if room.Config.MaxPlayers < 2 { room.Config.MaxPlayers = 2 }
-	if room.Config.DicesAmount < 1 { room.Config.DicesAmount = 5 }
-	if room.Config.MinBetIncrement < 1 { room.Config.MinBetIncrement = 1 }
-	
-	room.Mutex.Unlock()
+	// Campos ausentes o invalidos llegan como 0 y UpdateConfig los ignora
+	cfg := game.GameConfig{
+		DicesAmount:     atoi(r.FormValue("dices_amount")),
+		TurnDuration:    atoi(r.FormValue("turn_duration")),
+		MaxPlayers:      atoi(r.FormValue("max_players")),
+		MinBetIncrement: atoi(r.FormValue("min_bet_increment")),
+		WildAces:        r.FormValue("wild_aces") == "on",
+	}
+	// "turn_duration" vacio no debe convertirse en "sin limite"
+	if r.FormValue("turn_duration") == "" {
+		cfg.TurnDuration = -1
+	}
 
-	fmt.Printf("✅ SALA ACTUALIZADA: Dados=%d, Tiempo=%d\n", room.Config.DicesAmount, room.Config.TurnDuration)
+	if err := room.UpdateConfig(playerID, cfg); err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, game.ErrNotHost) {
+			status = http.StatusForbidden
+		}
+		http.Error(w, err.Error(), status)
+		return
+	}
 
-	h.broadcastGameState(roomID)
+	h.broadcastGameState(room.ID)
 	w.WriteHeader(http.StatusOK)
 }
 
 func (h *WSHandler) HandleNextRound(w http.ResponseWriter, r *http.Request) {
-	cookie, _ := r.Cookie("player_id")
-	parts := strings.Split(cookie.Value, ":")
-	playerID := parts[0]
-	roomID := r.URL.Query().Get("roomID")
-
-	room, err := h.Manager.GetRoom(roomID)
-	if err != nil {
-		http.Error(w, "Sala no encontrada", http.StatusNotFound)
+	room, playerID, ok := h.requestContext(w, r)
+	if !ok {
 		return
 	}
 
-	isHost := false
-	if p, ok := room.Players[playerID]; ok && p.IsHost {
-		isHost = true
-	}
-	if !isHost {
+	if !room.IsHost(playerID) {
 		http.Error(w, "Solo el host puede avanzar ronda", http.StatusForbidden)
 		return
 	}
 
 	room.NextRound()
-	h.broadcastGameState(roomID)
+	h.broadcastGameState(room.ID)
 	w.WriteHeader(http.StatusOK)
 }

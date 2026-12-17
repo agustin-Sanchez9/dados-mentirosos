@@ -15,6 +15,10 @@ type Player struct {
 	Name string
 	Dice []Dice
 	IsHost bool
+	Connected bool // false mientras corre el periodo de gracia tras desconectarse
+
+	removeTimer *time.Timer // expulsa al jugador si no vuelve a tiempo
+	disconnectGen int // invalida timers viejos si se desconecta/reconecta varias veces
 }
 
 // Configuraciones de la sala

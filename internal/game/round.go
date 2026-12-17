@@ -209,9 +209,20 @@ func (r *Room) NextRound() {
 	r.Mutex.Lock()
 	defer r.Mutex.Unlock()
 
+	// Solo se avanza desde la pantalla de resultados (la sala pudo volver
+	// al lobby si se fueron jugadores)
+	if r.Status != "FINISHED" {
+		return
+	}
+
 	startPlayerID := ""
 	if r.LastResult != nil {
 		startPlayerID = r.LastResult.LoserID
+	}
+
+	// Si el perdedor ya no esta en la sala (se desconecto) empieza otro
+	if _, ok := r.Players[startPlayerID]; !ok {
+		startPlayerID = ""
 	}
 
 	if startPlayerID == "" && len(r.PlayerOrder) > 0 {

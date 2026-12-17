@@ -1,0 +1,21 @@
+{{define "lobby_players"}}
+<ul id="players-list" {{if .OOB}}hx-swap-oob="true"{{end}} class="space-y-2 min-h-[100px]">
+    {{if .Players}}
+        {{range .Players}}
+        <li class="bg-slate-700 p-2 rounded flex justify-between items-center animate-fade-in {{if not .Connected}}opacity-50{{end}}">
+            <span class="font-bold text-slate-200">
+                {{.Name}}
+                {{if not .Connected}}<span class="text-[10px] text-yellow-400 font-normal ml-1">reconectando...</span>{{end}}
+            </span>
+            {{if .IsHost}}
+                <span>👑</span>
+            {{end}}
+        </li>
+        {{end}}
+    {{else}}
+        <li class="text-slate-500 italic text-sm flex items-center gap-2">
+            <span class="animate-spin">⌛</span> Esperando jugadores...
+        </li>
+    {{end}}
+</ul>
+{{end}}

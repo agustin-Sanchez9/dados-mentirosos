@@ -28,22 +28,7 @@
             <span class="w-full h-[1px] bg-slate-800"></span>
         </h2>
         
-        <ul id="players-list" class="space-y-2 min-h-[100px]">
-            {{if .Players}}
-                {{range .Players}}
-                <li class="bg-slate-700 p-2 rounded flex justify-between items-center animate-fade-in">
-                    <span class="font-bold text-slate-200">{{.Name}}</span>
-                    {{if .IsHost}}
-                        <span>👑</span>
-                    {{end}}
-                </li>
-                {{end}}
-            {{else}}
-                <li class="text-slate-500 italic text-sm flex items-center gap-2">
-                    <span class="animate-spin">⌛</span> Esperando jugadores...
-                </li>
-            {{end}}
-        </ul>
+        {{template "lobby_players" .}}
     </div>
 
     <div class="px-6">

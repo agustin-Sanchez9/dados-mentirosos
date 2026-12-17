@@ -48,6 +48,23 @@
             </div>
         </div>
         <div class="flex flex-col gap-1">
+            <label class="text-xs text-slate-400 font-bold ml-1">Máximo de Jugadores</label>
+            <div class="relative">
+                <select name="max_players" class="w-full bg-slate-900 text-white border border-slate-600 rounded-lg p-2.5 text-sm focus:border-blue-500 focus:ring-1 focus:ring-blue-500 outline-none appearance-none cursor-pointer hover:bg-slate-800 transition-colors">
+                    <option value="2" {{if eq .Config.MaxPlayers 2}}selected{{end}}>👥 2 Jugadores</option>
+                    <option value="3" {{if eq .Config.MaxPlayers 3}}selected{{end}}>👥 3 Jugadores</option>
+                    <option value="4" {{if eq .Config.MaxPlayers 4}}selected{{end}}>👥 4 Jugadores</option>
+                    <option value="5" {{if eq .Config.MaxPlayers 5}}selected{{end}}>👥 5 Jugadores</option>
+                    <option value="6" {{if eq .Config.MaxPlayers 6}}selected{{end}}>👥 6 Jugadores</option>
+                    <option value="7" {{if eq .Config.MaxPlayers 7}}selected{{end}}>👥 7 Jugadores</option>
+                </select>
+                <div class="pointer-events-none absolute inset-y-0 right-0 flex items-center px-2 text-slate-400">
+                    <svg class="fill-current h-4 w-4" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path d="M9.293 12.95l.707.707L15.657 8l-1.414-1.414L10 10.828 5.757 6.586 4.343 8z"/></svg>
+                </div>
+            </div>
+        </div>
+
+        <div class="flex flex-col gap-1">
             <label class="text-xs text-slate-400 font-bold ml-1">Incremento Mínimo</label>
              <div class="relative">
                 <select name="min_bet_increment" class="w-full bg-slate-900 text-white border border-slate-600 rounded-lg p-2.5 text-sm focus:border-blue-500 outline-none appearance-none cursor-pointer">
@@ -93,6 +110,13 @@
                 <p class="text-sm font-bold text-white">
                     {{if eq .Config.TurnDuration 0}}Sin Límite{{else}}{{.Config.TurnDuration}}s{{end}}
                 </p>
+            </div>
+        </div>
+        <div class="bg-slate-900 p-3 rounded-lg border border-slate-800 flex items-center gap-3">
+            <div class="bg-slate-800 p-2 rounded text-xl">👥</div>
+            <div>
+                <p class="text-[10px] text-slate-500 uppercase font-bold">Máx. Jugadores</p>
+                <p class="text-sm font-bold text-white">{{.Config.MaxPlayers}}</p>
             </div>
         </div>
         <div class="bg-slate-900 p-3 rounded-lg border border-slate-800 flex items-center gap-3 col-span-2 md:col-span-3">

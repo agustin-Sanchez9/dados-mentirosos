@@ -28,6 +28,19 @@ func (h *GameHandler) Home(w http.ResponseWriter, r *http.Request) {
 	h.render(w, "home.html", nil)
 }
 
+// playerIDFromRequest lee el ID del jugador desde la cookie "ID:Nombre".
+func playerIDFromRequest(r *http.Request) (string, bool) {
+	cookie, err := r.Cookie("player_id")
+	if err != nil {
+		return "", false
+	}
+	playerID, _, ok := strings.Cut(cookie.Value, ":")
+	if !ok || playerID == "" {
+		return "", false
+	}
+	return playerID, true
+}
+
 // generateRoomCode para crear un codigo alfanumerico de n caracteres
 func generateRoomCode(length int) string {
 	const charset = "abcdefghijklmnopqrstuvwxyz0123456789"
@@ -51,6 +64,7 @@ func (h *GameHandler) render(w http.ResponseWriter, page string, data any) {
 	if page == "lobby.html" {
 		files = append(files, "ui/html/partials/lobby/settings.html")
 		files = append(files, "ui/html/partials/lobby/controls.html")
+		files = append(files, "ui/html/partials/lobby/players.html")
 	}
 
 	tmpl := template.New("base")
@@ -122,21 +136,13 @@ func (h *GameHandler) Room(w http.ResponseWriter, r *http.Request) {
 
 	// Detectar host leyendo la cookie
 	isHost := false
-	cookie, err := r.Cookie("player_id")
-	if err == nil {
-		parts := strings.Split(cookie.Value, ":")
-		playerID := parts[0]
-
-		if p, ok := room.Players[playerID]; ok && p.IsHost {
-			isHost = true
-		} else if len(room.Players) == 0 {
-			// Caso especial: Si la sala esta vacia, el primero que entra sera el host
-			isHost = true
-		}
+	if playerID, ok := playerIDFromRequest(r); ok {
+		// Caso especial: Si la sala esta vacia, el primero que entra sera el host
+		isHost = room.IsHost(playerID) || room.PlayerCount() == 0
 	}
 	data := map[string]interface{}{
 		"RoomID": room.ID,
-		"Config": room.Config,
+		"Config": room.ConfigSnapshot(),
 		"IsHost": isHost,
 	}
 	h.render(w, "lobby.html", data)
@@ -162,14 +168,12 @@ func (h *GameHandler) JoinRoom(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Validar que la sala no este llena
-	if len(room.Players) >= room.Config.MaxPlayers {
+	// Validar que la sala no este llena y que la partida no haya empezado
+	switch room.CanJoin() {
+	case game.ErrRoomFull:
 		http.Redirect(w, r, "/?error=full", http.StatusSeeOther)
 		return
-	}
-
-	// Validar que la partida no haya empezado
-	if room.Status != "WAITING" {
+	case game.ErrGameStarted:
 		http.Redirect(w, r, "/?error=started", http.StatusSeeOther)
 		return
 	}
