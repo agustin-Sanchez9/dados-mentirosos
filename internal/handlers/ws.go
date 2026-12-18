@@ -324,6 +324,8 @@ func (h *WSHandler) generateGameScreenHTML(room *game.Room, myPlayerID string) s
 		lastBetPlayerName = p.Name
 	}
 
+	suggestQty, suggestFace, canBet := room.SuggestedBetLocked()
+
 	secondsLeft := 0
 	if !room.TurnDeadline.IsZero() {
 		remaining := time.Until(room.TurnDeadline)
@@ -343,6 +345,9 @@ func (h *WSHandler) generateGameScreenHTML(room *game.Room, myPlayerID string) s
 		"Opponents":         opponents,
 		"SecondsLeft":       secondsLeft,
 		"TotalDice":         totalDice,
+		"SuggestQty":        suggestQty,
+		"SuggestFace":       suggestFace,
+		"CanBet":            canBet,
 		"IAmEliminated":     me.Eliminated,
 		"LoseDice":          room.Config.LoseDice,
 	}
@@ -520,8 +525,7 @@ func (h *WSHandler) HandleBet(w http.ResponseWriter, r *http.Request) {
 	face := atoi(r.FormValue("face"))
 
 	if err := room.PlaceBet(playerID, quantity, face); err != nil {
-		w.Header().Set("HX-Retarget", "#bet-error")
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writeInlineError(w, "#bet-error", err.Error())
 		return
 	}
 	h.broadcastGameState(room.ID)
@@ -544,6 +548,16 @@ func (h *WSHandler) HandleRestart(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
+// writeInlineError responde 422 con el mensaje escapado e indica a HTMX que
+// lo muestre dentro de target (ver el manejador htmx:beforeSwap en base.html).
+func writeInlineError(w http.ResponseWriter, target, msg string) {
+	w.Header().Set("HX-Retarget", target)
+	w.Header().Set("HX-Reswap", "innerHTML")
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusUnprocessableEntity)
+	w.Write([]byte(template.HTMLEscapeString(msg)))
+}
+
 // simplificar pasar de string a int
 func atoi(s string) int {
 	i, _ := strconv.Atoi(s)
@@ -557,8 +571,7 @@ func (h *WSHandler) HandleLiar(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if _, err := room.CallLiar(playerID); err != nil {
-		fmt.Printf("Error CallLiar: %v\n", err)
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writeInlineError(w, "#bet-error", err.Error())
 		return
 	}
 

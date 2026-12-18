@@ -7,7 +7,7 @@
 
     {{if gt .CurrentBetQty 0}}
         <div class="flex gap-2">
-            <button hx-post="/game/liar?roomID={{.RoomID}}" 
+            <button type="button" hx-post="/game/liar?roomID={{.RoomID}}"
                     hx-swap="none"
                     class="flex-1 bg-red-600 hover:bg-red-500 text-white font-black py-3 rounded-xl uppercase tracking-widest text-sm shadow-[0_3px_0_rgb(153,27,27)] active:shadow-none active:translate-y-[3px] transition-all flex items-center justify-center gap-2">
                 <span>🤥 ¡MENTIROSO!</span>
@@ -15,6 +15,7 @@
         </div>
     {{end}}
 
+    {{if .CanBet}}
     <div class="grid grid-cols-2 gap-3">
         
         <div class="bg-slate-900 p-1 rounded-xl border border-slate-700 flex items-center justify-between h-14">
@@ -23,8 +24,9 @@
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/></svg>
             </button>
 
-            <input type="number" id="quantity" name="quantity" readonly min="1"
-                   value="{{if .CurrentBetQty}}{{.CurrentBetQty}}{{else}}1{{end}}" 
+            <input type="number" id="quantity" name="quantity" readonly
+                   min="{{.SuggestQty}}" max="{{.TotalDice}}"
+                   value="{{.SuggestQty}}"
                    class="bg-transparent text-white text-4xl font-black text-center w-full outline-none border-none p-0 cursor-default h-full pb-1">
 
             <button type="button" onclick="adjustValue('quantity', 1)"
@@ -41,9 +43,9 @@
 
             <div class="text-center w-full h-full flex items-center justify-center pb-1">
                 <input type="number" id="face" name="face" readonly hidden
-                       value="{{if .CurrentBetFace}}{{.CurrentBetFace}}{{else}}2{{end}}">
+                       value="{{.SuggestFace}}">
                 <div id="face-display" class="text-4xl font-black text-yellow-400 leading-none">
-                    🎲 {{if .CurrentBetFace}}{{.CurrentBetFace}}{{else}}2{{end}}
+                    🎲 {{.SuggestFace}}
                 </div>
             </div>
 
@@ -57,15 +59,20 @@
     <button type="submit" class="w-full bg-green-600 hover:bg-green-500 text-white font-black py-4 rounded-xl shadow-[0_4px_0_rgb(21,128,61)] active:shadow-none active:translate-y-[4px] transition-all text-sm uppercase tracking-widest mt-1">
         CONFIRMAR
     </button>
+    {{else}}
+    <p class="text-center text-xs text-slate-400 py-2">
+        La apuesta ya cubre los {{.TotalDice}} dados de la mesa: solo puedes llamar mentiroso.
+    </p>
+    {{end}}
 </form>
 
 <script>
     function adjustValue(id, delta) {
         const input = document.getElementById(id);
-        let val = parseInt(input.value) || 0;
-        val += delta;
-        if (val < 1) val = 1;
-        input.value = val;
+        const min = parseInt(input.min) || 1;
+        const max = parseInt(input.max) || Infinity;
+        let val = (parseInt(input.value) || min) + delta;
+        input.value = Math.min(Math.max(val, min), max);
     }
 
     function adjustFace(delta) {

@@ -2,12 +2,13 @@ package game
 
 import (
 	"errors"
+	"fmt"
 	"time"
 )
 
 var (
 	ErrNotYourTurn  = errors.New("no es tu turno")
-	ErrInvalidBet   = errors.New("la apuesta debe ser mayor a la actual")
+	ErrInvalidBet   = errors.New("apuesta inválida")
 	ErrNoBetMade    = errors.New("no hay apuesta previa para llamar mentiroso")
 )
 
@@ -41,8 +42,8 @@ func (r *Room) PlaceBet(playerID string, quantity int, face int) error {
 		return ErrNotYourTurn
 	}
 
-	if !r.isValidBet(quantity, face) {
-		return ErrInvalidBet
+	if err := r.validateBet(quantity, face); err != nil {
+		return err
 	}
 
 	// Actualizar estado de la apuesta
@@ -56,21 +57,62 @@ func (r *Room) PlaceBet(playerID string, quantity int, face int) error {
 	return nil
 }
 
-// isValidBet realiza el chequeo de si la apuesta es valida
-func (r *Room) isValidBet(qty int, face int) bool {
+// validateBet comprueba que la apuesta sea valida:
+//   - la cara debe estar entre 1 y 6;
+//   - la cantidad no puede superar los dados que hay en la mesa;
+//   - si ya hay apuesta, la cantidad debe subir al menos MinBetIncrement
+//     (la cara se puede cambiar libremente).
+func (r *Room) validateBet(qty int, face int) error {
+	if face < 1 || face > 6 {
+		return fmt.Errorf("%w: la cara debe estar entre 1 y 6", ErrInvalidBet)
+	}
+	if qty < 1 {
+		return fmt.Errorf("%w: la cantidad debe ser al menos 1", ErrInvalidBet)
+	}
+	total := r.TotalDiceLocked()
+	if qty > total {
+		return fmt.Errorf("%w: solo hay %d dados en la mesa", ErrInvalidBet, total)
+	}
+	if r.State.CurrentBetQuantity > 0 {
+		min := r.State.CurrentBetQuantity + r.Config.MinBetIncrement
+		if qty < min {
+			return fmt.Errorf("%w: la cantidad debe ser al menos %d", ErrInvalidBet, min)
+		}
+	}
+	return nil
+}
+
+// TotalDiceLocked devuelve la cantidad de dados en la mesa en esta ronda.
+// El llamador debe tener tomado r.Mutex.
+func (r *Room) TotalDiceLocked() int {
+	total := 0
+	for _, p := range r.Players {
+		total += len(p.Dice)
+	}
+	return total
+}
+
+// SuggestedBetLocked devuelve la apuesta valida mas baja posible y si existe
+// alguna (si la cantidad minima supera los dados en la mesa, solo queda
+// llamar mentiroso). El llamador debe tener tomado r.Mutex.
+func (r *Room) SuggestedBetLocked() (qty int, face int, ok bool) {
 	if r.State.CurrentBetQuantity == 0 {
-		return qty > 0 && face >= 1 && face <= 6
+		return 1, 2, r.TotalDiceLocked() >= 1
 	}
-	if qty >= (r.State.CurrentBetQuantity + r.Config.MinBetIncrement) {
-		return true
-	}
-	return false
+	qty = r.State.CurrentBetQuantity + r.Config.MinBetIncrement
+	face = r.State.CurrentBetFace
+	return qty, face, qty <= r.TotalDiceLocked()
 }
 
 // CallLiar termina el juego inmediatamente y retorna el resultado.
 func (r *Room) CallLiar(accuserPlayerID string) (*GameResult, error) {
 	r.Mutex.Lock()
 	defer r.Mutex.Unlock()
+	return r.callLiarLocked(accuserPlayerID)
+}
+
+// callLiarLocked resuelve la acusacion. El llamador debe tener tomado r.Mutex.
+func (r *Room) callLiarLocked(accuserPlayerID string) (*GameResult, error) {
 	if r.Status != "PLAYING" {
 		return nil, errors.New("la partida no está en curso")
 	}
@@ -264,12 +306,14 @@ func (r *Room) handleTimeout() {
 
 	currentPlayer := r.State.CurrentPlayerID
 
-	quantity := r.State.CurrentBetQuantity + r.Config.MinBetIncrement
-	face := r.State.CurrentBetFace
-
-	if r.State.CurrentBetQuantity == 0 {
-		quantity = r.Config.MinBetIncrement
-		face = 2
+	// Se juega la apuesta valida mas baja. Si ya no hay ninguna posible
+	// (la apuesta actual cubre todos los dados), se llama mentiroso.
+	quantity, face, ok := r.SuggestedBetLocked()
+	if !ok {
+		if _, err := r.callLiarLocked(currentPlayer); err == nil && r.OnUpdate != nil {
+			go r.OnUpdate(r.ID)
+		}
+		return
 	}
 
 	r.State.CurrentBetFace = face

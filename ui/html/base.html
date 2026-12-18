@@ -18,6 +18,31 @@
         {{template "content" .}}
     </div>
 
+    <div id="toast" role="alert"
+         class="hidden fixed bottom-4 left-1/2 -translate-x-1/2 z-50 bg-red-600 text-white text-sm font-bold px-4 py-2 rounded-lg shadow-lg max-w-[90%] text-center"></div>
+
+    <script>
+        // HTMX 1.x no inserta respuestas 4xx. Si el servidor indica donde
+        // mostrar el error (HX-Retarget), se inserta ahi.
+        document.body.addEventListener('htmx:beforeSwap', function (e) {
+            const xhr = e.detail.xhr;
+            if (xhr.status >= 400 && xhr.status < 500 && xhr.getResponseHeader('HX-Retarget')) {
+                e.detail.shouldSwap = true;
+                e.detail.isError = false;
+            }
+        });
+
+        // Cualquier otro error se muestra como aviso flotante
+        let toastTimer;
+        document.body.addEventListener('htmx:responseError', function (e) {
+            const toast = document.getElementById('toast');
+            toast.textContent = (e.detail.xhr.responseText || 'Ocurrió un error').trim();
+            toast.classList.remove('hidden');
+            clearTimeout(toastTimer);
+            toastTimer = setTimeout(() => toast.classList.add('hidden'), 4000);
+        });
+    </script>
+
 </body>
 </html>
 {{end}}

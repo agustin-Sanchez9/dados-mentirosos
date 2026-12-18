@@ -2,6 +2,7 @@ package game
 
 import (
 	"errors"
+	"fmt"
 	"math/rand"
 	"time"
 )
@@ -281,8 +282,8 @@ func (r *Room) StartGame(playerID string) error {
 		return errors.New("solo el host puede iniciar la partida")
 	}
 
-	if len(r.Players) < 1 {
-		return errors.New("no hay suficientes jugadores para comenzar")
+	if len(r.Players) < MinPlayers {
+		return fmt.Errorf("se necesitan al menos %d jugadores para comenzar", MinPlayers)
 	}
 
 	// Se puede empezar desde el lobby o, al terminar una partida, desde resultados
