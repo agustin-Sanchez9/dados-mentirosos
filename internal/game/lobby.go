@@ -83,6 +83,25 @@ func (r *Room) PendingName(playerID string) (string, bool) {
 	return name, ok
 }
 
+// Knows indica si el jugador ya esta en la sala o tiene un nombre reservado
+// para entrar (es decir, puede abrir la sala sin pasar por el inicio).
+func (r *Room) Knows(playerID string) bool {
+	r.Mutex.RLock()
+	defer r.Mutex.RUnlock()
+	_, inRoom := r.Players[playerID]
+	_, pending := r.pendingNames[playerID]
+	return inRoom || pending
+}
+
+// Leave saca al jugador de la sala en el momento (sin periodo de gracia),
+// por ejemplo cuando pulsa "Salir".
+func (r *Room) Leave(playerID string) {
+	r.Mutex.Lock()
+	defer r.Mutex.Unlock()
+	delete(r.pendingNames, playerID)
+	r.removePlayerLocked(playerID)
+}
+
 // idleFor devuelve cuanto tiempo lleva la sala sin jugadores (0 si tiene).
 func (r *Room) idleFor() time.Duration {
 	r.Mutex.RLock()

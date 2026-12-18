@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"html/template"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -63,6 +64,7 @@ func (h *GameHandler) render(w http.ResponseWriter, page string, data any) {
 		files = append(files, "ui/html/partials/lobby/settings.html")
 		files = append(files, "ui/html/partials/lobby/controls.html")
 		files = append(files, "ui/html/partials/lobby/players.html")
+		files = append(files, "ui/html/partials/common/leave.html")
 	}
 
 	tmpl := template.New("base")
@@ -131,12 +133,23 @@ func (h *GameHandler) Room(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Detectar host leyendo la cookie
-	isHost := false
-	if playerID, ok := playerIDFromRequest(r); ok {
-		// Caso especial: Si la sala esta vacia, el primero que entra sera el host
-		isHost = room.IsHost(playerID) || room.PlayerCount() == 0
+	// Quien abre el enlace sin estar en la sala (ni haberse unido desde el
+	// inicio) vuelve al inicio con el motivo y el codigo ya escrito.
+	playerID, ok := playerIDFromRequest(r)
+	if !ok || !room.Knows(playerID) {
+		reason := "join"
+		switch room.CanJoin() {
+		case game.ErrRoomFull:
+			reason = "full"
+		case game.ErrGameStarted:
+			reason = "started"
+		}
+		http.Redirect(w, r, "/?error="+reason+"&room="+url.QueryEscape(room.ID), http.StatusSeeOther)
+		return
 	}
+
+	// Caso especial: Si la sala esta vacia, el primero que entra sera el host
+	isHost := room.IsHost(playerID) || room.PlayerCount() == 0
 	data := map[string]interface{}{
 		"RoomID": room.ID,
 		"Config": room.ConfigSnapshot(),

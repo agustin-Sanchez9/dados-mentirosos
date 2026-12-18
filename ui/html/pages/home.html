@@ -16,11 +16,11 @@
     <form action="/join-room" method="POST" class="flex flex-col gap-4 mt-6">
         <h2 class="text-lg text-green-400 font-bold text-left">Unirse a Partida</h2>
         
-        <input type="text" name="player_name" placeholder="Tu Nombre" required maxlength="20"
+        <input type="text" name="player_name" id="join-player-name" placeholder="Tu Nombre" required maxlength="20"
                class="p-2 rounded bg-slate-700 border border-slate-600 focus:outline-none focus:border-green-500">
 
         <div class="flex gap-2">
-            <input type="text" name="room_id" placeholder="código (ej: a1b2)" required
+            <input type="text" name="room_id" id="join-room-id" placeholder="código (ej: a1b2)" required
                 autocapitalize="off" 
                 autocomplete="off" 
                 autocorrect="off" 
@@ -41,12 +41,24 @@
                 full: "Error: la sala está llena.",
                 started: "Error: la partida ya comenzó.",
                 name: "Error: escribe un nombre válido (máximo 20 caracteres).",
+                join: "Escribe tu nombre para unirte a la sala.",
             };
-            const code = new URLSearchParams(window.location.search).get("error");
+            const params = new URLSearchParams(window.location.search);
+            const code = params.get("error");
             if (code) {
                 const el = document.getElementById("error-msg");
                 el.textContent = messages[code] || "Ocurrió un error.";
+                if (code === "join") {
+                    el.classList.replace("text-red-400", "text-green-400");
+                }
                 el.classList.remove("hidden");
+            }
+
+            // Si se llego desde el enlace de una sala, el codigo ya queda escrito
+            const room = params.get("room");
+            if (room) {
+                document.getElementById("join-room-id").value = room;
+                document.getElementById("join-player-name").focus();
             }
         })();
     </script>

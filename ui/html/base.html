@@ -32,6 +32,30 @@
             }
         });
 
+        // Temporizador del turno: el servidor envia cuanto falta y cada
+        // pantalla nueva lo reinicia. Lo ven todos los jugadores.
+        (function () {
+            function tick() {
+                const el = document.querySelector('[data-remaining-ms]');
+                if (!el) return;
+                if (el._endsAt === undefined) {
+                    el._endsAt = performance.now() + (parseInt(el.dataset.remainingMs, 10) || 0);
+                }
+                const total = parseInt(el.dataset.totalMs, 10) || 1;
+                const left = Math.max(0, el._endsAt - performance.now());
+                const bar = el.querySelector('[data-timer-bar]');
+                if (bar) bar.style.width = (Math.min(1, left / total) * 100) + '%';
+                const text = el.querySelector('[data-timer-text]');
+                if (text) {
+                    const secs = Math.ceil(left / 1000);
+                    text.textContent = '⏱ ' + secs + 's';
+                    text.style.color = secs <= 5 ? '#f87171' : '';
+                }
+            }
+            setInterval(tick, 100);
+            document.body.addEventListener('htmx:oobAfterSwap', tick);
+        })();
+
         // Cualquier otro error se muestra como aviso flotante
         let toastTimer;
         document.body.addEventListener('htmx:responseError', function (e) {

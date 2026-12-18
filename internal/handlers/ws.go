@@ -334,11 +334,12 @@ func (h *WSHandler) generateGameScreenHTML(room *game.Room, myPlayerID string) s
 
 	suggestQty, suggestFace, canBet := room.SuggestedBetLocked()
 
-	secondsLeft := 0
+	// Tiempo restante del turno, visible para todos. Se envia lo que falta
+	// (no la hora de fin) para no depender del reloj de cada navegador.
+	remainingMs := int64(0)
 	if !room.TurnDeadline.IsZero() {
-		remaining := time.Until(room.TurnDeadline)
-		if remaining > 0 {
-			secondsLeft = int(remaining.Seconds())
+		if remaining := time.Until(room.TurnDeadline); remaining > 0 {
+			remainingMs = remaining.Milliseconds()
 		}
 	}
 
@@ -351,7 +352,8 @@ func (h *WSHandler) generateGameScreenHTML(room *game.Room, myPlayerID string) s
 		"LastBetPlayer":     lastBetPlayerName,
 		"MyDice":            me.Dice,
 		"Opponents":         opponents,
-		"SecondsLeft":       secondsLeft,
+		"RemainingMs":       remainingMs,
+		"TurnDurationMs":    int64(room.Config.TurnDuration) * 1000,
 		"TotalDice":         totalDice,
 		"SuggestQty":        suggestQty,
 		"SuggestFace":       suggestFace,
@@ -363,6 +365,7 @@ func (h *WSHandler) generateGameScreenHTML(room *game.Room, myPlayerID string) s
 	files := []string{
 		"ui/html/partials/game/screen.html",   // El tablero
 		"ui/html/partials/game/controls.html", // Los botones
+		"ui/html/partials/common/leave.html",  // Boton de salir
 	}
 
 	tmpl, err := template.ParseFiles(files...)
@@ -425,7 +428,10 @@ func (h *WSHandler) generateResultsHTML(room *game.Room, myPlayerID string) stri
 		"Config":       room.Config,
 	}
 
-	tmpl, err := template.New("results_screen").Funcs(funcMap).ParseFiles("ui/html/partials/game/results.html")
+	tmpl, err := template.New("results_screen").Funcs(funcMap).ParseFiles(
+		"ui/html/partials/game/results.html",
+		"ui/html/partials/common/leave.html",
+	)
 	if err != nil {
 		fmt.Printf("ERROR ParseFiles Results: %v\n", err)
 		return `<div id="content" hx-swap-oob="innerHTML"><div class="bg-red-900 p-4 text-white">Error interno cargando resultados</div></div>`
@@ -449,6 +455,7 @@ func (h *WSHandler) generateLobbyHTML(room *game.Room, playerID string) string {
 		"ui/html/partials/lobby/settings.html",
 		"ui/html/partials/lobby/controls.html",
 		"ui/html/partials/lobby/players.html",
+		"ui/html/partials/common/leave.html",
 	}
 
 	tmpl, err := template.ParseFiles(files...)
@@ -635,5 +642,27 @@ func (h *WSHandler) HandleNextRound(w http.ResponseWriter, r *http.Request) {
 
 	room.NextRound()
 	h.broadcastGameState(room.ID)
+	w.WriteHeader(http.StatusOK)
+}
+
+// HandleLeave saca al jugador de la sala en el momento y lo manda al inicio.
+// Sus pestañas abiertas dejan de recibir la sala para que no muestren
+// "ya no formas parte" mientras navegan al inicio.
+func (h *WSHandler) HandleLeave(w http.ResponseWriter, r *http.Request) {
+	room, playerID, ok := h.requestContext(w, r)
+	if !ok {
+		return
+	}
+
+	for _, s := range h.roomSessions(room.ID) {
+		if s.MustGet(keyPlayerID).(string) == playerID {
+			s.Set(keyRejected, true)
+		}
+	}
+	room.Leave(playerID)
+	fmt.Printf("Jugador %s salió de la sala %s\n", playerID, room.ID)
+	h.broadcastGameState(room.ID)
+
+	w.Header().Set("HX-Redirect", "/")
 	w.WriteHeader(http.StatusOK)
 }

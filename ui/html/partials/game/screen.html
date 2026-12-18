@@ -1,19 +1,27 @@
 {{define "game_screen"}}
-<div id="game-container" style="height: 100dvh;" class="w-full md:w-[95%] md:max-w-3xl mx-auto flex flex-col bg-slate-900 shadow-2xl md:rounded-2xl overflow-hidden border-x border-slate-700 relative text-sm">
+<div id="game-container" style="height: 100dvh;" class="w-full md:w-[95%] md:max-w-3xl mx-auto flex flex-col bg-slate-900 shadow-2xl md:rounded-2xl overflow-hidden border-x border-slate-700 relative text-sm"
+     {{if gt .RemainingMs 0}}data-remaining-ms="{{.RemainingMs}}" data-total-ms="{{.TurnDurationMs}}"{{end}}>
     
     <div class="bg-slate-800 px-3 py-2 flex justify-between items-center border-b border-slate-700 shadow-sm shrink-0 h-10 z-20">
         <div class="flex items-center gap-2">
+            {{template "leave_button" .}}
             <span class="text-slate-400 text-xs font-bold">#{{.RoomID}}</span>
             <span class="text-slate-500 text-[10px] font-bold">🎲 {{.TotalDice}} en mesa</span>
         </div>
-        <div class="px-2 py-0.5 rounded text-[10px] font-bold {{if .IsMyTurn}}bg-yellow-500 text-slate-900{{else}}bg-slate-700 text-slate-300{{end}}">
-            {{if .IsMyTurn}}TU TURNO{{else}}{{.CurrentPlayerName}}{{end}}
+        <div class="flex items-center gap-2">
+            {{if gt .RemainingMs 0}}
+            <span data-timer-text title="Tiempo restante del turno"
+                  class="font-mono text-[11px] font-bold tabular-nums {{if .IsMyTurn}}text-yellow-400{{else}}text-slate-300{{end}}">⏱ --</span>
+            {{end}}
+            <div class="px-2 py-0.5 rounded text-[10px] font-bold {{if .IsMyTurn}}bg-yellow-500 text-slate-900{{else}}bg-slate-700 text-slate-300{{end}}">
+                {{if .IsMyTurn}}TU TURNO{{else}}{{.CurrentPlayerName}}{{end}}
+            </div>
         </div>
     </div>
 
-    {{if and .IsMyTurn (gt .SecondsLeft 0)}}
+    {{if gt .RemainingMs 0}}
     <div class="w-full h-1 bg-slate-800 relative shrink-0 z-20">
-        <div class="h-full bg-gradient-to-r from-yellow-500 to-red-500 animate-shrink" style="animation-duration: {{.SecondsLeft}}s; width: 100%;"></div>
+        <div data-timer-bar class="h-full {{if .IsMyTurn}}bg-gradient-to-r from-yellow-500 to-red-500{{else}}bg-slate-400{{end}}" style="width: 100%;"></div>
     </div>
     {{end}}
 
@@ -90,9 +98,4 @@
         </div>
     </div>
 </div>
-
-<style>
-@keyframes shrink { from { width: 100%; } to { width: 0%; } }
-.animate-shrink { animation-name: shrink; animation-timing-function: linear; animation-fill-mode: forwards; }
-</style>
 {{end}}
