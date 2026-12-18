@@ -16,6 +16,8 @@ type Player struct {
 	Dice []Dice
 	IsHost bool
 	Connected bool // false mientras corre el periodo de gracia tras desconectarse
+	DiceLeft int // dados que le quedan en la partida (solo cuenta con LoseDice)
+	Eliminated bool // se quedo sin dados: sigue en la sala como espectador
 
 	removeTimer *time.Timer // expulsa al jugador si no vuelve a tiempo
 	disconnectGen int // invalida timers viejos si se desconecta/reconecta varias veces
@@ -28,6 +30,7 @@ type GameConfig struct {
 	TurnDuration int
 	MinBetIncrement int
 	WildAces bool
+	LoseDice bool // el perdedor de cada ronda pierde un dado; sin dados queda eliminado
 }
 
 // Estado actual de la ronda
@@ -66,4 +69,13 @@ type GameResult struct {
 	IsLiar       bool   // True = Bluffer pierde, False = Accuser pierde
 	WinnerID     string
 	LoserID      string
+
+	// Solo con LoseDice activado
+	DiceLost      bool   // el perdedor perdio un dado
+	LoserDiceLeft int    // dados que le quedan al perdedor
+	Eliminated    bool   // el perdedor se quedo sin dados
+	GameOver      bool   // queda un solo jugador con dados
+	ChampionID    string // ganador de la partida si GameOver
+
+	NextStarterID string // quien abre la siguiente ronda
 }

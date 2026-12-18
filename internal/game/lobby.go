@@ -148,6 +148,7 @@ func (r *Room) UpdateConfig(playerID string, cfg GameConfig) error {
 		r.Config.MaxPlayers = cfg.MaxPlayers
 	}
 	r.Config.WildAces = cfg.WildAces
+	r.Config.LoseDice = cfg.LoseDice
 
 	return nil
 }
@@ -244,12 +245,7 @@ func (r *Room) removePlayerLocked(playerID string) {
 	wasHost := player.IsHost
 	delete(r.Players, playerID)
 
-	for i, id := range r.PlayerOrder {
-		if id == playerID {
-			r.PlayerOrder = append(r.PlayerOrder[:i], r.PlayerOrder[i+1:]...)
-			break
-		}
-	}
+	r.removeFromOrder(playerID)
 
 	// Si se fue el host se elige otro, preferentemente uno conectado
 	if wasHost && len(r.Players) > 0 {
@@ -262,8 +258,11 @@ func (r *Room) removePlayerLocked(playerID string) {
 		newHost.IsHost = true
 	}
 
-	// Sin rivales suficientes la partida no puede seguir: se vuelve al lobby
-	if r.Status != "WAITING" && len(r.Players) < MinPlayers {
+	// Sin rivales suficientes la partida no puede seguir: se vuelve al lobby.
+	// Con eliminados en la sala importa cuantos siguen en la mesa; si la
+	// partida ya tiene campeon se deja ver el resultado.
+	gameOver := r.Status == "FINISHED" && r.LastResult != nil && r.LastResult.GameOver
+	if r.Status != "WAITING" && (len(r.Players) < MinPlayers || (!gameOver && len(r.PlayerOrder) < MinPlayers)) {
 		r.Status = "WAITING"
 		r.LastResult = nil
 		r.State = RoundState{}
@@ -286,9 +285,17 @@ func (r *Room) StartGame(playerID string) error {
 		return errors.New("no hay suficientes jugadores para comenzar")
 	}
 
+	// Se puede empezar desde el lobby o, al terminar una partida, desde resultados
+	if r.Status == "PLAYING" {
+		return ErrGameStarted
+	}
+
+	r.LastResult = nil
 	r.PlayerOrder = make([]string, 0, len(r.Players))
-	for id := range r.Players {
+	for id, p := range r.Players {
 		r.PlayerOrder = append(r.PlayerOrder, id)
+		p.DiceLeft = r.Config.DicesAmount
+		p.Eliminated = false
 	}
 	r.Status = "PLAYING"
 	r.State = RoundState{

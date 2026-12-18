@@ -15,6 +15,12 @@ var (
 func (r *Room) rollDice(p *Player) {
 
 	count := r.Config.DicesAmount
+	if r.Config.LoseDice {
+		count = p.DiceLeft // con perdida de dados cada uno tira los que le quedan
+	}
+	if count < 0 {
+		count = 0
+	}
 	p.Dice = make([]Dice, count)
 	
 	for i := 0; i < count; i++ {
@@ -65,6 +71,9 @@ func (r *Room) isValidBet(qty int, face int) bool {
 func (r *Room) CallLiar(accuserPlayerID string) (*GameResult, error) {
 	r.Mutex.Lock()
 	defer r.Mutex.Unlock()
+	if r.Status != "PLAYING" {
+		return nil, errors.New("la partida no está en curso")
+	}
 	if r.State.CurrentPlayerID != accuserPlayerID {
 		return nil, ErrNotYourTurn
 	}
@@ -119,9 +128,80 @@ func (r *Room) CallLiar(accuserPlayerID string) (*GameResult, error) {
 		LoserID:     loser,
 	}
 
+	// Por defecto abre la siguiente ronda el perdedor
+	result.NextStarterID = loser
+
+	if r.Config.LoseDice {
+		r.applyDiceLoss(result)
+	}
+
 	r.LastResult = result
 
 	return result, nil
+}
+
+// applyDiceLoss le quita un dado al perdedor, lo elimina si se quedo sin
+// dados y detecta si la partida termino. El llamador debe tener tomado r.Mutex.
+func (r *Room) applyDiceLoss(result *GameResult) {
+	lp, ok := r.Players[result.LoserID]
+	if !ok {
+		// El perdedor ya no esta en la sala (se desconecto): nadie pierde dado
+		result.NextStarterID = ""
+		return
+	}
+
+	lp.DiceLeft--
+	if lp.DiceLeft < 0 {
+		lp.DiceLeft = 0
+	}
+	result.DiceLost = true
+	result.LoserDiceLeft = lp.DiceLeft
+
+	if lp.DiceLeft == 0 {
+		lp.Eliminated = true
+		result.Eliminated = true
+		// Abre la siguiente ronda quien estaba sentado despues del eliminado
+		result.NextStarterID = r.playerAfter(lp.ID)
+		r.removeFromOrder(lp.ID)
+	}
+
+	if len(r.PlayerOrder) == 1 {
+		result.GameOver = true
+		result.ChampionID = r.PlayerOrder[0]
+	}
+}
+
+// playerAfter devuelve el jugador sentado despues de playerID en la mesa.
+func (r *Room) playerAfter(playerID string) string {
+	if len(r.PlayerOrder) == 0 {
+		return ""
+	}
+	for i, id := range r.PlayerOrder {
+		if id == playerID {
+			return r.PlayerOrder[(i+1)%len(r.PlayerOrder)]
+		}
+	}
+	return r.PlayerOrder[0]
+}
+
+// removeFromOrder saca a un jugador de la mesa (deja de tener turnos).
+func (r *Room) removeFromOrder(playerID string) {
+	for i, id := range r.PlayerOrder {
+		if id == playerID {
+			r.PlayerOrder = append(r.PlayerOrder[:i], r.PlayerOrder[i+1:]...)
+			return
+		}
+	}
+}
+
+// inOrder indica si el jugador sigue sentado en la mesa.
+func (r *Room) inOrder(playerID string) bool {
+	for _, id := range r.PlayerOrder {
+		if id == playerID {
+			return true
+		}
+	}
+	return false
 }
 
 // nextTurn pasa al siguiente en la lista de forma circular
@@ -214,14 +294,18 @@ func (r *Room) NextRound() {
 	if r.Status != "FINISHED" {
 		return
 	}
+	// Si la partida termino hay que empezar una nueva (StartGame)
+	if r.LastResult != nil && r.LastResult.GameOver {
+		return
+	}
 
 	startPlayerID := ""
 	if r.LastResult != nil {
-		startPlayerID = r.LastResult.LoserID
+		startPlayerID = r.LastResult.NextStarterID
 	}
 
-	// Si el perdedor ya no esta en la sala (se desconecto) empieza otro
-	if _, ok := r.Players[startPlayerID]; !ok {
+	// Si quien debia empezar ya no esta en la mesa (se desconecto) empieza otro
+	if !r.inOrder(startPlayerID) {
 		startPlayerID = ""
 	}
 

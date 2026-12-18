@@ -90,6 +90,18 @@
                     <span class="text-[10px] text-slate-500">Si activado, el dado 1 cuenta como cualquier cara.</span>
                 </div>
             </label>
+            <label class="flex items-center gap-3 cursor-pointer p-2 rounded hover:bg-slate-800 transition">
+                <div class="relative flex items-center">
+                    <input type="checkbox" name="lose_dice" class="peer h-5 w-5 cursor-pointer appearance-none rounded border border-slate-500 checked:bg-blue-500 checked:border-blue-500 transition-all" {{if .Config.LoseDice}}checked{{end}}>
+                    <svg class="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-3.5 h-3.5 pointer-events-none opacity-0 peer-checked:opacity-100 text-white" viewBox="0 0 14 14" fill="none">
+                        <path d="M3 8L6 11L11 3.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                    </svg>
+                </div>
+                <div class="flex flex-col select-none">
+                    <span class="text-sm font-bold text-slate-200">Perder Dados por Ronda</span>
+                    <span class="text-[10px] text-slate-500">Quien pierde la ronda pierde un dado. Sin dados quedas eliminado; gana el último en pie.</span>
+                </div>
+            </label>
         </div>
     </form>
 
@@ -125,6 +137,15 @@
                 <p class="text-[10px] text-slate-500 uppercase font-bold">Ases Comodines</p>
                 <p class="text-sm font-bold {{if .Config.WildAces}}text-green-400{{else}}text-slate-400{{end}}">
                     {{if .Config.WildAces}}Activado (Los 1 valen por todo){{else}}Desactivado{{end}}
+                </p>
+            </div>
+        </div>
+        <div class="bg-slate-900 p-3 rounded-lg border border-slate-800 flex items-center gap-3 col-span-2 md:col-span-3">
+            <div class="bg-slate-800 p-2 rounded text-xl">{{if .Config.LoseDice}}💀{{else}}🔁{{end}}</div>
+            <div>
+                <p class="text-[10px] text-slate-500 uppercase font-bold">Perder Dados por Ronda</p>
+                <p class="text-sm font-bold {{if .Config.LoseDice}}text-green-400{{else}}text-slate-400{{end}}">
+                    {{if .Config.LoseDice}}Activado (gana el último con dados){{else}}Desactivado (rondas independientes){{end}}
                 </p>
             </div>
         </div>

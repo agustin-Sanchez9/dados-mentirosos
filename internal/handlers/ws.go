@@ -300,17 +300,21 @@ func (h *WSHandler) generateGameScreenHTML(room *game.Room, myPlayerID string) s
 	}
 
 	type OpponentView struct {
-		Name      string
-		DiceCount int
-		IsTurn    bool
+		Name       string
+		DiceCount  int
+		IsTurn     bool
+		Eliminated bool
 	}
 	var opponents []OpponentView
+	totalDice := 0
 	for _, p := range room.Players {
+		totalDice += len(p.Dice)
 		if p.ID != myPlayerID {
 			opponents = append(opponents, OpponentView{
-				Name:      p.Name,
-				DiceCount: len(p.Dice),
-				IsTurn:    (p.ID == room.State.CurrentPlayerID),
+				Name:       p.Name,
+				DiceCount:  len(p.Dice),
+				IsTurn:     (p.ID == room.State.CurrentPlayerID),
+				Eliminated: p.Eliminated,
 			})
 		}
 	}
@@ -338,6 +342,9 @@ func (h *WSHandler) generateGameScreenHTML(room *game.Room, myPlayerID string) s
 		"MyDice":            me.Dice,
 		"Opponents":         opponents,
 		"SecondsLeft":       secondsLeft,
+		"TotalDice":         totalDice,
+		"IAmEliminated":     me.Eliminated,
+		"LoseDice":          room.Config.LoseDice,
 	}
 
 	files := []string{
@@ -390,13 +397,22 @@ func (h *WSHandler) generateResultsHTML(room *game.Room, myPlayerID string) stri
 			}
 		},
 	}
+	nameOf := func(id string) string {
+		if p, ok := room.Players[id]; ok {
+			return p.Name
+		}
+		return "Un jugador que se fue"
+	}
+
 	data := map[string]interface{}{
-		"RoomID":  room.ID,
-		"MyID":    myPlayerID,
-		"Result":  room.LastResult,
-		"Players": playersList,
-		"IsHost":  isHost,
-		"Config":  room.Config,
+		"LoserName":    nameOf(room.LastResult.LoserID),
+		"ChampionName": nameOf(room.LastResult.ChampionID),
+		"RoomID":       room.ID,
+		"MyID":         myPlayerID,
+		"Result":       room.LastResult,
+		"Players":      playersList,
+		"IsHost":       isHost,
+		"Config":       room.Config,
 	}
 
 	tmpl, err := template.New("results_screen").Funcs(funcMap).ParseFiles("ui/html/partials/game/results.html")
@@ -568,6 +584,7 @@ func (h *WSHandler) HandleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 		MaxPlayers:      atoi(r.FormValue("max_players")),
 		MinBetIncrement: atoi(r.FormValue("min_bet_increment")),
 		WildAces:        r.FormValue("wild_aces") == "on",
+		LoseDice:        r.FormValue("lose_dice") == "on",
 	}
 	// "turn_duration" vacio no debe convertirse en "sin limite"
 	if r.FormValue("turn_duration") == "" {
