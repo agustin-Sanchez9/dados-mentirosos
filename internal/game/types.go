@@ -19,6 +19,7 @@ type Player struct {
 	DiceLeft int // dados que le quedan en la partida (solo cuenta con LoseDice)
 	Eliminated bool // se quedo sin dados: sigue en la sala como espectador
 
+	seat int // orden de llegada: define el orden en pantalla y en la mesa
 	removeTimer *time.Timer // expulsa al jugador si no vuelve a tiempo
 	disconnectGen int // invalida timers viejos si se desconecta/reconecta varias veces
 }
@@ -57,6 +58,13 @@ type Room struct {
 	TurnTimer *time.Timer // reloj interno
 	TurnDeadline time.Time // hora exacta
 	OnUpdate UpdateCallback // funcion para actualizar pantallas
+
+	nextSeat int // asiento que recibira el proximo jugador
+	emptySince time.Time // desde cuando la sala no tiene jugadores (cero si tiene)
+
+	// nombres elegidos en el formulario de inicio, por ID de jugador, a la
+	// espera de que el jugador abra el websocket y entre a la sala
+	pendingNames map[string]string
 }
 
 // GameResult contiene los datos finales para mostrar en la pantalla de resultados

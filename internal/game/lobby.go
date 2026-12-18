@@ -3,6 +3,10 @@ package game
 import (
 	"errors"
 	"fmt"
+	"sort"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 	"math/rand"
 	"time"
 )
@@ -36,7 +40,82 @@ func NewRoom(id string, config GameConfig) *Room {
 		Players: make(map[string]*Player),
 		Status: "WAITING",
 		rng: generator,
+		emptySince: time.Now(), // nadie entro todavia
+		pendingNames: make(map[string]string),
 	}
+}
+
+// MaxNameLength es el largo maximo (en caracteres) del nombre de un jugador
+const MaxNameLength = 20
+
+// CleanName normaliza un nombre: quita espacios sobrantes, descarta
+// caracteres de control y lo corta a MaxNameLength caracteres. Devuelve
+// false si el nombre queda vacio o no es UTF-8 valido.
+func CleanName(name string) (string, bool) {
+	if !utf8.ValidString(name) {
+		return "", false
+	}
+	name = strings.Map(func(c rune) rune {
+		if unicode.IsControl(c) {
+			return ' '
+		}
+		return c
+	}, name)
+	name = strings.Join(strings.Fields(name), " ")
+	if runes := []rune(name); len(runes) > MaxNameLength {
+		name = strings.TrimSpace(string(runes[:MaxNameLength]))
+	}
+	return name, name != ""
+}
+
+// ReserveName guarda el nombre que eligio un jugador antes de entrar a la sala.
+func (r *Room) ReserveName(playerID, name string) {
+	r.Mutex.Lock()
+	defer r.Mutex.Unlock()
+	r.pendingNames[playerID] = name
+}
+
+// PendingName devuelve el nombre reservado por un jugador que aun no entro.
+func (r *Room) PendingName(playerID string) (string, bool) {
+	r.Mutex.RLock()
+	defer r.Mutex.RUnlock()
+	name, ok := r.pendingNames[playerID]
+	return name, ok
+}
+
+// idleFor devuelve cuanto tiempo lleva la sala sin jugadores (0 si tiene).
+func (r *Room) idleFor() time.Duration {
+	r.Mutex.RLock()
+	defer r.Mutex.RUnlock()
+	if len(r.Players) > 0 || r.emptySince.IsZero() {
+		return 0
+	}
+	return time.Since(r.emptySince)
+}
+
+// close detiene los timers de la sala antes de descartarla.
+func (r *Room) close() {
+	r.Mutex.Lock()
+	defer r.Mutex.Unlock()
+	r.stopTurnTimer()
+	for _, p := range r.Players {
+		if p.removeTimer != nil {
+			p.removeTimer.Stop()
+			p.removeTimer = nil
+		}
+	}
+	r.OnUpdate = nil
+}
+
+// PlayersBySeatLocked devuelve los jugadores en orden de llegada (asiento).
+// El llamador debe tener tomado r.Mutex.
+func (r *Room) PlayersBySeatLocked() []*Player {
+	players := make([]*Player, 0, len(r.Players))
+	for _, p := range r.Players {
+		players = append(players, p)
+	}
+	sort.Slice(players, func(i, j int) bool { return players[i].seat < players[j].seat })
+	return players
 }
 
 // AddPlayer maneja que un jugador se una a la sala
@@ -70,8 +149,12 @@ func (r *Room) AddPlayer(p *Player) error {
 	// Se inicializan los dados segun la configuracion de la sala
 	p.Dice = make([]Dice, 0, r.Config.DicesAmount)
 	p.Connected = true
+	p.seat = r.nextSeat
+	r.nextSeat++
 
 	r.Players[p.ID] = p
+	delete(r.pendingNames, p.ID) // ya entro: la reserva no hace falta
+	r.emptySince = time.Time{}
 	return nil
 }
 
@@ -248,10 +331,14 @@ func (r *Room) removePlayerLocked(playerID string) {
 
 	r.removeFromOrder(playerID)
 
-	// Si se fue el host se elige otro, preferentemente uno conectado
+	if len(r.Players) == 0 {
+		r.emptySince = time.Now()
+	}
+
+	// Si se fue el host se elige otro: el conectado que llego primero
 	if wasHost && len(r.Players) > 0 {
 		var newHost *Player
-		for _, p := range r.Players {
+		for _, p := range r.PlayersBySeatLocked() {
 			if newHost == nil || (p.Connected && !newHost.Connected) {
 				newHost = p
 			}
@@ -293,8 +380,9 @@ func (r *Room) StartGame(playerID string) error {
 
 	r.LastResult = nil
 	r.PlayerOrder = make([]string, 0, len(r.Players))
-	for id, p := range r.Players {
-		r.PlayerOrder = append(r.PlayerOrder, id)
+	// La mesa sigue el orden de llegada
+	for _, p := range r.PlayersBySeatLocked() {
+		r.PlayerOrder = append(r.PlayerOrder, p.ID)
 		p.DiceLeft = r.Config.DicesAmount
 		p.Eliminated = false
 	}

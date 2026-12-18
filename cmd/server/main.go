@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -15,6 +16,9 @@ import (
 func main() {
 	// Se inicializan Dependencias
 	gm := game.NewGameManager()
+	// Cada 30s se borran las salas que llevan 2 minutos sin jugadores
+	stopCleanup := gm.StartCleanup(30*time.Second, 2*time.Minute)
+	defer stopCleanup()
 	m := melody.New()
 	gameHandler := handlers.NewGameHandler(gm)
 	wsHandler := handlers.NewWSHandler(m, gm, gameHandler)

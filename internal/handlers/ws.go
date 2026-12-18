@@ -19,7 +19,6 @@ import (
 const (
 	keyRoomID     = "roomID"
 	keyPlayerID   = "playerID"
-	keyPlayerName = "playerName"
 	keyRejected   = "rejected" // la sesion fue rechazada al conectar (sala llena, partida empezada...)
 )
 
@@ -50,7 +49,6 @@ func NewWSHandler(m *melody.Melody, gm *game.GameManager, gh *GameHandler) *WSHa
 func (h *WSHandler) onConnect(s *melody.Session) {
 	roomID := s.MustGet(keyRoomID).(string)
 	playerID := s.MustGet(keyPlayerID).(string)
-	playerName := s.MustGet(keyPlayerName).(string)
 
 	room, err := h.Manager.GetRoom(roomID)
 	if err != nil {
@@ -64,8 +62,14 @@ func (h *WSHandler) onConnect(s *melody.Session) {
 	// conexion un momento u otra pestaña) recupera su lugar, aunque la
 	// partida ya haya empezado.
 	if room.Reconnect(playerID) {
-		fmt.Printf("Jugador %s reconectado a sala %s\n", playerName, roomID)
+		fmt.Printf("Jugador %s reconectado a sala %s\n", playerID, roomID)
 	} else {
+		// El nombre se eligio en el formulario de inicio y se guardo en la sala
+		playerName, ok := room.PendingName(playerID)
+		if !ok {
+			h.reject(s, "Para entrar a esta sala, únete desde la página de inicio con su código.")
+			return
+		}
 		err = room.AddPlayer(&game.Player{ID: playerID, Name: playerName})
 		if err != nil && !errors.Is(err, game.ErrPlayerExist) {
 			h.reject(s, "No puedes unirte: "+err.Error()+".")
@@ -153,23 +157,17 @@ func (h *WSHandler) roomSessions(roomID string) []*melody.Session {
 func (h *WSHandler) HandleRequest(w http.ResponseWriter, r *http.Request) {
 	roomID := chi.URLParam(r, "roomID")
 
-	// Leer la cookie "ID:Nombre" (guardada en http.go) para saber quien es
-	cookie, err := r.Cookie("player_id")
-	if err != nil {
+	// La cookie solo identifica al jugador; el nombre esta en la sala
+	playerID, ok := playerIDFromRequest(r)
+	if !ok {
 		http.Error(w, "No autorizado", http.StatusUnauthorized)
-		return
-	}
-	playerID, playerName, ok := strings.Cut(cookie.Value, ":")
-	if !ok || playerID == "" {
-		http.Error(w, "Cookie inválida", http.StatusBadRequest)
 		return
 	}
 
 	// Pasamos datos a la sesión de Melody para usarlos en onConnect
 	keys := map[string]interface{}{
-		keyRoomID:     roomID,
-		keyPlayerID:   playerID,
-		keyPlayerName: playerName,
+		keyRoomID:   roomID,
+		keyPlayerID: playerID,
 	}
 
 	h.Melody.HandleRequestWithKeys(w, r, keys)
@@ -197,7 +195,7 @@ func (h *WSHandler) BroadcastPlayerList(roomID string) {
 	room.Mutex.RLock()
 	var listBuffer bytes.Buffer
 	err = tmpl.ExecuteTemplate(&listBuffer, "lobby_players", map[string]interface{}{
-		"Players": room.Players,
+		"Players": room.PlayersBySeatLocked(),
 		"OOB":     true,
 	})
 	if err != nil {
@@ -305,9 +303,19 @@ func (h *WSHandler) generateGameScreenHTML(room *game.Room, myPlayerID string) s
 		IsTurn     bool
 		Eliminated bool
 	}
+	// Rivales en orden de mesa, empezando por quien se sienta despues de mi
+	seated := room.PlayersBySeatLocked()
+	myIdx := 0
+	for i, p := range seated {
+		if p.ID == myPlayerID {
+			myIdx = i
+			break
+		}
+	}
 	var opponents []OpponentView
 	totalDice := 0
-	for _, p := range room.Players {
+	for k := 1; k <= len(seated); k++ {
+		p := seated[(myIdx+k)%len(seated)]
 		totalDice += len(p.Dice)
 		if p.ID != myPlayerID {
 			opponents = append(opponents, OpponentView{
@@ -380,10 +388,7 @@ func (h *WSHandler) generateResultsHTML(room *game.Room, myPlayerID string) stri
 		return `<div id="content" hx-swap-oob="innerHTML"><div class="text-red-500">No hay resultados para mostrar</div></div>`
 	}
 
-	playersList := make([]*game.Player, 0, len(room.Players))
-	for _, p := range room.Players {
-		playersList = append(playersList, p)
-	}
+	playersList := room.PlayersBySeatLocked()
 
 	isHost := false
 	if p, ok := room.Players[myPlayerID]; ok {
@@ -461,7 +466,7 @@ func (h *WSHandler) generateLobbyHTML(room *game.Room, playerID string) string {
 		"RoomID":  room.ID,
 		"Config":  room.Config,
 		"IsHost":  isHost,
-		"Players": room.Players,
+		"Players": room.PlayersBySeatLocked(),
 	}
 
 	var out strings.Builder

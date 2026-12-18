@@ -1,13 +1,11 @@
 package handlers
 
 import (
-	"math/rand"
 	"dados-mentirosos/internal/game"
 	"fmt"
 	"html/template"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -28,30 +26,30 @@ func (h *GameHandler) Home(w http.ResponseWriter, r *http.Request) {
 	h.render(w, "home.html", nil)
 }
 
-// playerIDFromRequest lee el ID del jugador desde la cookie "ID:Nombre".
+// playerIDFromRequest lee el ID del jugador desde la cookie. La cookie solo
+// guarda el ID; el nombre vive en el servidor. Las cookies viejas con formato
+// "ID:Nombre" se siguen aceptando (se usa solo el ID).
 func playerIDFromRequest(r *http.Request) (string, bool) {
 	cookie, err := r.Cookie("player_id")
 	if err != nil {
 		return "", false
 	}
-	playerID, _, ok := strings.Cut(cookie.Value, ":")
-	if !ok || playerID == "" {
+	playerID, _, _ := strings.Cut(cookie.Value, ":")
+	if _, err := uuid.Parse(playerID); err != nil {
 		return "", false
 	}
 	return playerID, true
 }
 
-// generateRoomCode para crear un codigo alfanumerico de n caracteres
-func generateRoomCode(length int) string {
-	const charset = "abcdefghijklmnopqrstuvwxyz0123456789"
-
-	seed := rand.New(rand.NewSource(time.Now().UnixNano()))
-
-	b := make([]byte, length)
-	for i := range b {
-		b[i] = charset[seed.Intn(len(charset))]
-	}
-	return string(b)
+// setPlayerCookie identifica al navegador con un ID de jugador nuevo
+func setPlayerCookie(w http.ResponseWriter, playerID string) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     "player_id",
+		Value:    playerID,
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+	})
 }
 
 // render carga el layout, la pagina solicitada Y los partials necesarios explicitamente
@@ -96,8 +94,12 @@ func (h *GameHandler) render(w http.ResponseWriter, page string, data any) {
 func (h *GameHandler) CreateRoom(w http.ResponseWriter, r *http.Request) {
 	// Se leen datos del formulario
 	r.ParseForm()
-	playerName := r.FormValue("player_name")
-	
+	playerName, ok := game.CleanName(r.FormValue("player_name"))
+	if !ok {
+		http.Redirect(w, r, "/?error=name", http.StatusSeeOther)
+		return
+	}
+
 	// Por ahora usamos la default para probar el flujo
 	config := game.GameConfig{
 		MaxPlayers: 7,
@@ -106,19 +108,14 @@ func (h *GameHandler) CreateRoom(w http.ResponseWriter, r *http.Request) {
 		WildAces: false,
 	}
 
-	// Se genera ID unico para la sala de 5 caracteres
-	roomID := generateRoomCode(5)
+	// Se crea la sala en memoria con un codigo que no este en uso
+	room := h.Manager.CreateRoom(config)
+	roomID := room.ID
 
-	// Se crea la sala en memoria
-	h.Manager.CreateRoom(roomID, config)
-
-	// Se crea cookie de secion para saber quien es este usuario (simplificado)
+	// El nombre se guarda en el servidor; la cookie solo lleva el ID
 	playerID := uuid.New().String()
-	http.SetCookie(w, &http.Cookie{
-		Name:  "player_id",
-		Value: playerID + ":" + playerName, // Hack sucio para guardar nombre, idealmente en servidor
-		Path:  "/",
-	})
+	room.ReserveName(playerID, playerName)
+	setPlayerCookie(w, playerID)
 
 	// Se redirige a la sala
 	http.Redirect(w, r, "/room/"+roomID, http.StatusSeeOther)
@@ -157,7 +154,11 @@ func (h *GameHandler) JoinRoom(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	playerName := r.FormValue("player_name")
+	playerName, ok := game.CleanName(r.FormValue("player_name"))
+	if !ok {
+		http.Redirect(w, r, "/?error=name", http.StatusSeeOther)
+		return
+	}
 	roomID := strings.ToLower(strings.TrimSpace(r.FormValue("room_id")))
 
 	// Validar que la sala exista Y que se pueda entrar
@@ -178,13 +179,10 @@ func (h *GameHandler) JoinRoom(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Crear Cookie de Sesión
+	// El nombre se guarda en el servidor; la cookie solo lleva el ID
 	playerID := uuid.New().String()
-	http.SetCookie(w, &http.Cookie{
-		Name:  "player_id",
-		Value: playerID + ":" + playerName,
-		Path:  "/",
-	})
+	room.ReserveName(playerID, playerName)
+	setPlayerCookie(w, playerID)
 
 	// Redirigir al Lobby
 	http.Redirect(w, r, "/room/"+roomID, http.StatusSeeOther)
